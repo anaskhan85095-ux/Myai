@@ -73,6 +73,26 @@ if platform == "android":
 else:
     def run_on_ui_thread(f): return f
 
+AGNES_BASE = "https://agnes-ai.com"   # docs ke curl example se base URL check karo
+AGNES_MODEL = "agnes-video-2.5"
+
+
+def find_url(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if isinstance(v, str) and v.startswith("http") and (
+                    "url" in k.lower() or "video" in k.lower() or ".mp4" in v):
+                return v
+        for v in o.values():
+            u = find_url(v)
+            if u: return u
+    elif isinstance(o, list):
+        for v in o:
+            u = find_url(v)
+            if u: return u
+    return None
+
+
 BG = (.03, .045, .11, 1); SURF = (.055, .08, .17, 1); CARD = (.09, .125, .26, 1)
 BLUE = (.18, .45, 1, 1); TEXT = (.92, .94, .98, 1); MUTE = (.56, .63, .82, 1)
 BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -206,7 +226,7 @@ class AI(App):
     def build(self):
         Window.clearcolor = BG
         Window.softinput_mode = "below_target"
-        self.db = {"chats": [], "cur": None, "set": {"gkey": "", "model": "", "name": "", "speak": False}}
+        self.db = {"chats": [], "cur": None, "set": {"gkey": "", "model": "", "name": "", "speak": False, "akey": ""}}
         self.load()
         self.pending = []; self.busy = False; self.listening = False; self.handsfree = False
         self.speak_reply = False; self.misses = 0; self.poll_n = 0; self.pend_b = None
@@ -236,7 +256,7 @@ class AI(App):
         pill.add_widget(Button(text="+", size_hint_x=None, width=dp(40), font_size=sp(24),
                                background_normal="", background_color=(0, 0, 0, 0),
                                on_press=self.pick_file))
-        self.inp = TextInput(hint_text="Message likho...", multiline=False, background_normal="",
+        self.inp = TextInput(hint_text="Message likho... (video: idea)", multiline=False, background_normal="",
                              background_active="", background_color=(0, 0, 0, 0),
                              foreground_color=TEXT, hint_text_color=MUTE, cursor_color=BLUE,
                              padding=[dp(6), dp(14)], font_size=sp(16))
@@ -446,13 +466,14 @@ class AI(App):
 
     def open_set(self, *a):
         s = self.db["set"]
-        mv = ModalView(size_hint=(.92, .85), background="", background_color=(0, 0, 0, 0),
+        mv = ModalView(size_hint=(.92, .9), background="", background_color=(0, 0, 0, 0),
                        overlay_color=(0, 0, 0, .6))
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         paint(box, SURF, dp(18))
         box.add_widget(Label(text="Settings", bold=True, font_size=sp(20), color=TEXT,
                              size_hint_y=None, height=dp(36)))
         key = field("Gemini API key (aistudio.google.com/apikey)", s["gkey"], True)
+        akey = field("Agnes API key (video ke liye)", s.get("akey", ""), True)
         name = field("Aapka naam", s["name"])
         tg = RBtn(text="", size_hint_y=None, height=dp(46))
 
@@ -481,11 +502,12 @@ class AI(App):
         clr.bind(on_press=wipe)
 
         def ok(*a):
-            s["gkey"] = key.text.strip(); s["name"] = name.text.strip(); self.save()
+            s["gkey"] = key.text.strip(); s["akey"] = akey.text.strip()
+            s["name"] = name.text.strip(); self.save()
         mv.bind(on_dismiss=ok)
-        for w in (key, name, tg, mdl, clr,
-                  RBtn(text="Key hatao", size_hint_y=None, height=dp(46),
-                       on_press=lambda *a: setattr(key, "text", "")),
+        for w in (key, akey, name, tg, mdl, clr,
+                  RBtn(text="Keys hatao", size_hint_y=None, height=dp(46),
+                       on_press=lambda *a: (setattr(key, "text", ""), setattr(akey, "text", ""))),
                   Widget(),
                   RBtn(text="Save", bg=BLUE, size_hint_y=None, height=dp(50),
                        on_press=lambda *a: mv.dismiss())):
@@ -699,6 +721,9 @@ class AI(App):
             self.note("Pehla jawab aa raha hai, thoda ruko."); return
         if not q and not self.pending:
             return
+        ql = q.lower()
+        if ql.startswith("video:") or ql.startswith("/video "):
+            return self.submit_video(q.split(":", 1)[1].strip() if ql.startswith("video:") else q[7:].strip())
         s = self.db["set"]
         if not s["gkey"]:
             self.note("Pehle Gemini API key daalo.")
@@ -729,6 +754,90 @@ class AI(App):
         self.busy = True
         self.speak_reply = voice or bool(s.get("speak"))
         threading.Thread(target=self.ask, args=(voice, blocks), daemon=True).start()
+
+    # ---------- Video (Agnes) ----------
+    def submit_video(self, prompt):
+        if self.busy:
+            self.note("Pehla kaam chal raha hai, thoda ruko."); return
+        if not prompt:
+            self.note("Aise likho: video: aapka idea"); return
+        s = self.db["set"]
+        if not s.get("akey"):
+            self.note("Pehle Settings mein Agnes API key daalo.")
+            self.open_set(); return
+        c = self.chat()
+        if not c:
+            c = {"id": str(time.time()), "title": prompt[:36], "ts": time.time(), "msgs": []}
+            self.db["chats"].insert(0, c)
+            self.db["cur"] = c["id"]
+            self.box.clear_widgets()
+        if self.act_row is not None and self.act_row.parent:
+            self.box.remove_widget(self.act_row)
+        self.act_row = None
+        c["msgs"].append({"r": "user", "c": prompt, "s": "Video: " + prompt, "f": []})
+        c["ts"] = time.time()
+        self.save()
+        self.inp.text = ""
+        self.add_bubble("Video: " + prompt, True)
+        self.pend_b = self.add_bubble("Video ban rahi hai... (1-3 minute lagte hain)", False)
+        self.down()
+        self.busy = True
+        self.speak_reply = False
+        threading.Thread(target=self.video_job, args=(prompt,), daemon=True).start()
+
+    def video_job(self, prompt):
+        url, err = None, None
+        try:
+            h = {"Authorization": "Bearer " + self.db["set"]["akey"],
+                 "Content-Type": "application/json"}
+            r = requests.post(AGNES_BASE + "/v1/videos", headers=h, timeout=60,
+                              json={"model": AGNES_MODEL, "prompt": prompt})
+            if r.status_code >= 400:
+                raise Exception("Agnes %s: %s" % (r.status_code, r.text[:150]))
+            j = r.json()
+            vid = j.get("video_id") or j.get("id")
+            if not vid:
+                raise Exception("video_id nahi mili: " + str(j)[:150])
+            t0 = time.time()
+            while time.time() - t0 < 600:
+                time.sleep(6)
+                d = requests.get(AGNES_BASE + "/agnesapi", headers=h, timeout=60,
+                                 params={"video_id": vid, "model_name": AGNES_MODEL}).json()
+                st = str(d.get("status", "")).lower()
+                if st in ("failed", "error", "cancelled"):
+                    raise Exception("Video fail hui: " + str(d)[:150])
+                u = find_url(d)
+                if u and st not in ("queued", "pending", "processing", "running", "in_progress"):
+                    url = u
+                    break
+            if not url:
+                raise Exception("Time out, thodi der baad dobara try karo")
+        except Exception as e:
+            err = str(e)
+        Clock.schedule_once(lambda dt: self.video_done(url, err))
+
+    def video_done(self, url, err):
+        self.busy = False
+        c = self.chat()
+        if err:
+            if c and c["msgs"]:
+                c["msgs"].pop()
+            self.save()
+            self.pend_b.text = "Error: " + err
+            return
+        out = "Video taiyar hai:\n" + url
+        c["msgs"].append({"r": "assistant", "c": out})
+        self.save()
+        self.pend_b.text = out
+        self.add_actions(out)
+        self.down()
+        try:
+            Uri = autoclass("android.net.Uri")
+            i = Intent(Intent.ACTION_VIEW)
+            i.setData(Uri.parse(url))
+            PythonActivity.mActivity.startActivity(i)
+        except Exception:
+            pass
 
     def call(self, contents, system, web):
         s = self.db["set"]
